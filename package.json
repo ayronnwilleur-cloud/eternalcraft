@@ -1,0 +1,2 @@
+{"name":"nextalk","version":"1.0.0","scripts":{"start":"node server.js"},"engines":{"node":">=22.13"},
+"dependencies":{"express":"4.21.2","socket.io":"4.8.1"}}
