@@ -1,0 +1,125 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NexTalk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100vh;font:12px "Segoe UI",Tahoma,sans-serif;color:#223;background:linear-gradient(160deg,#0d3d63,#1b87d6 55%,#7fd6ee)}
+button,.btn{font:inherit;cursor:pointer;border:1px solid #2b6c9e;border-radius:3px;padding:3px 9px;color:#063556;background:linear-gradient(#fff,#d4ecfb 49%,#b2dbf5 50%,#d9f1ff);box-shadow:inset 0 0 0 1px #fff9}
+button:hover{filter:brightness(1.07)}input,textarea,select{font:inherit;padding:5px;border:1px solid #8aa9c0;border-radius:3px;box-shadow:inset 0 1px 3px #0002}
+#win[hidden]{display:none}
+#win{display:grid;grid-template:30px 1fr/190px 190px 1fr 170px;height:100%;max-width:1300px;margin:auto;border:1px solid #06263f;box-shadow:0 4px 24px #0008;background:#fff}
+header{grid-column:1/-1;padding:6px 10px;color:#fff;font-weight:bold;text-shadow:0 1px 2px #000;background:linear-gradient(#6fb7e8,#2b7cb8 49%,#17639c 50%,#2a86c4)}
+section{overflow:auto;padding:6px;border-right:1px solid #a9c1d3;min-height:0}#left{background:#2f3b46;color:#eef;display:flex;flex-direction:column}#mid{background:#e8f3fb}#right{background:#f4f9fd}
+#main{display:flex;flex-direction:column;padding:0}#log{flex:1;overflow:auto;padding:8px}
+h4{margin:10px 0 4px;padding:3px 6px;border-radius:3px;color:#fff;background:linear-gradient(#5b7387,#3c5062)}
+.row{display:flex;gap:5px;align-items:center;padding:3px;cursor:pointer;border-radius:3px}.row:hover,.row.on{background:#7fd6ee55}
+img.av{width:28px;height:28px;border:1px solid #567;border-radius:3px;background:#fff}.big{width:96px!important;height:96px!important}
+.dot{width:9px;height:9px;border-radius:5px;background:#999;flex:none}.online{background:#3c3}.idle{background:#eb2}.dnd{background:#d33}
+.msg{display:flex;gap:8px;margin-bottom:8px;overflow-wrap:anywhere}.msg p{margin:0;white-space:pre-wrap}.msg img.pic{max-width:min(320px,100%);display:block}small{color:#789}
+#bar{display:flex;gap:4px;padding:6px;background:#dcebf6}#text{flex:1;min-width:0}#me{margin-top:auto;border-top:1px solid #567;padding-top:6px}
+dialog{border:1px solid #17639c;border-radius:6px;width:320px;box-shadow:0 6px 30px #0007}dialog input:not([type=color],[type=file]),dialog textarea,dialog select{width:100%;margin:2px 0 6px}
+#login{width:330px;margin:10vh auto;background:#f4f9fd;border-radius:6px;padding:18px;text-align:center;box-shadow:0 6px 30px #0008}#login input{width:100%;margin:3px 0}#login h1{margin:0;font-size:38px;color:#17639c;text-shadow:0 2px 0 #bfe6f7}
+@media(max-width:800px){#win{grid-template:30px 220px 1fr/50% 50%;height:auto;min-height:100%}#main{grid-column:1/-1;height:75vh}#right{grid-column:1/-1}}
+</style>
+<div id="login"><h1>NexTalk</h1><p>Your community. Your conversations.</p><input id="name" placeholder="Username"><input id="pass" type="password" placeholder="Password (8 or more characters)">
+<p><button id="in">Log in</button> <button id="reg">Register</button></p><p id="err" role="alert"></p></div>
+<div id="win" hidden><header>NexTalk</header><section id="left"></section><section id="mid"></section>
+<section id="main"><h4 id="title" style="margin:0"></h4><div id="log"></div><small id="typing">&nbsp;</small>
+<div id="bar"><label class="btn">Image<input id="file" type="file" accept="image/png,image/jpeg,image/gif" hidden></label><input id="text" maxlength="2000" placeholder="Type a message"><button data-a="send">Send</button></div></section>
+<section id="right"></section></div><dialog id="dlg"></dialog><div id="audio"></div>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const $=i=>document.getElementById(i),io_=window.io?io():{on(){},emit(){}},esc=t=>String(t??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let S,cid=0,room='',vch=0,mic,muted=false,deaf=false,peers={},typed=0,timer;
+const rpc=(op,d={})=>new Promise(ok=>io_.emit('rpc',op,d,r=>{if(r.error){alert(r.error);ok(null)}else ok(r)}));
+const blank='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path fill="#7ab" d="M0 0h8v8H0z"/><circle cx="4" cy="3" r="1.7" fill="#fff"/><path fill="#fff" d="M1 8q3-6 6 0"/></svg>');
+const av=(u,c='')=>`<img class="av ${c}" alt="" src="${u.avatar||blank}">`;
+const person=u=>`<div class="row" data-a="view" data-v="${u.id}"><i class="dot ${u.presence}" title="${u.presence}"></i>${av(u)}<span>${esc(u.display)}<br><small>${esc(u.status)}</small></span></div>`;
+const btn=(a,t,v='')=>`<button data-a="${a}" data-v="${v}">${t}</button>`;
+function auth(d){io_.emit('auth',d,r=>{if(r.error){localStorage.removeItem('nt');$('err').textContent=r.error;$('login').hidden=false;$('win').hidden=true;return}
+  localStorage.setItem('nt',r.token);$('login').hidden=true;$('win').hidden=false;refresh()})}
+io_.on('connect',()=>{const token=localStorage.getItem('nt');if(token)auth({token})});
+io_.on('disconnect',()=>hangup());
+if(location.protocol==='file:')$('err').textContent='Ouvrez http://localhost:3000 (apr\u00e8s npm start), pas le fichier index.html.';
+io_.on('connect_error',()=>$('err').textContent='Serveur injoignable. V\u00e9rifiez que npm start tourne.');
+$('in').onclick=()=>auth({name:$('name').value,pass:$('pass').value});
+$('reg').onclick=()=>auth({name:$('name').value,pass:$('pass').value,register:true});
+$('pass').onkeydown=e=>{if(e.key==='Enter')$('in').click()};
+async function refresh(){const r=await rpc('state');if(r){S=r;draw()}}
+io_.on('refresh',()=>{if(!$('win').hidden)refresh()});
+function draw(){
+  const c=S.communities.find(x=>x.id===cid);if(!c)cid=0;
+  const mine=c&&c.owner===S.me.id,ok=S.friends.filter(f=>f.ok),dm=f=>'d'+[S.me.id,f.id].sort((a,b)=>a-b).join('-');
+  if(room&&!(c&&c.channels.some(h=>'c'+h.id===room))&&!ok.some(f=>dm(f)===room))open_('');
+  $('left').innerHTML='<h4>Communities</h4>'+S.communities.map(x=>`<div class="row ${x.id===cid?'on':''}" data-a="com" data-v="${x.id}">◆ ${esc(x.name)}</div>`).join('')+
+    btn('create','Add community')+btn('join','Join with invite')+'<h4>Direct messages</h4>'+
+    ok.map(f=>`<div class="row" data-a="dm" data-v="${f.id}"><i class="dot ${f.presence}"></i>${esc(f.display)}</div>`).join('')+
+    `<div id="me">${person(S.me)}${btn('settings','Settings')} ${btn('mute',muted?'Unmute':'Mute')} ${btn('deaf',deaf?'Undeafen':'Deafen')}</div>`;
+  if(c){$('mid').innerHTML=`<b>${esc(c.name)}</b><p>Invite code: <b>${esc(c.code)}</b></p>`+(mine?btn('rename','Rename')+btn('addtext','+ Text')+btn('addvoice','+ Voice'):btn('leave','Leave'))+
+    '<h4>Text channels</h4>'+c.channels.filter(h=>h.type==='text').map(h=>`<div class="row ${room==='c'+h.id?'on':''}" data-a="chan" data-v="${h.id}"># ${esc(h.name)}</div>`).join('')+
+    '<h4>Voice channels</h4>'+c.channels.filter(h=>h.type==='voice').map(h=>`<div class="row" data-a="voice" data-v="${h.id}">🔊 ${esc(h.name)}</div>${h.voice.map(n=>`<small>&emsp;${esc(n)}</small><br>`).join('')}`).join('')+(vch?btn('hang','Leave voice'):'');
+    const group=on=>c.members.filter(u=>(u.presence!=='offline')===on).map(u=>person(u)+(mine&&u.id!==S.me.id?btn('kick','Remove',u.id):'')).join('');
+    $('right').innerHTML='<h4>Online</h4>'+group(true)+'<h4>Offline</h4>'+group(false);
+  }else{$('mid').innerHTML='<h4>Friends</h4>'+btn('add','Add friend')+S.friends.map(f=>person(f)+(f.incoming?btn('accept','Accept',f.name)+btn('unfriend','Decline',f.id):f.ok?'':'<small>Request sent</small> '+btn('unfriend','Cancel',f.id))).join('')+(vch?btn('hang','Leave voice'):'');
+    $('right').innerHTML='<h4>Online friends</h4>'+ok.filter(f=>f.presence!=='offline').map(person).join('')}
+}
+const line=m=>`<div class="msg" id="m${m.id}">${av(m.user)}<div><b style="color:${m.user.color}">${esc(m.user.display)}</b> <small>${new Date(m.at).toLocaleString()}</small> ${m.uid===S.me.id?btn('del','Delete',m.id):''}<p>${esc(m.body)}</p>${m.img?`<img class="pic" alt="Shared image" src="${m.img}">`:''}</div></div>`;
+async function open_(r,title){room=r;$('title').textContent=title||'Pick a channel or a friend';$('log').innerHTML='';if(!r)return;
+  const h=await rpc('history',{room:r});if(h&&room===r){$('log').innerHTML=h.messages.map(line).join('');$('log').scrollTop=1e9}}
+io_.on('msg',m=>{if(m.room===room){$('log').insertAdjacentHTML('beforeend',line(m));$('log').scrollTop=1e9}});
+io_.on('gone',id=>$('m'+id)?.remove());
+io_.on('typing',d=>{if(d.room!==room)return;$('typing').textContent=d.name+' is typing…';clearTimeout(timer);timer=setTimeout(()=>$('typing').innerHTML='&nbsp;',2000)});
+async function send(img){if(!room)return alert('Pick a channel or a friend first');const body=img?'':$('text').value;if(!img&&!body.trim())return;if(await rpc('send',{room,body,img})&&!img)$('text').value=''}
+$('text').onkeydown=e=>{if(e.key==='Enter')send();else if(room&&Date.now()-typed>1500){typed=Date.now();rpc('typing',{room})}};
+const read=f=>new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(r.result);r.readAsDataURL(f)});
+$('file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(f.size>1e6)return alert('Image must be under 1 MB');send(await read(f))};
+function modal(html){$('dlg').innerHTML=html+' '+btn('close','Close');$('dlg').showModal()}
+let avatar;
+function settings(){const m=S.me;avatar=undefined;const f=(i,l,v,n)=>`${l}<input id="${i}" value="${esc(v)}" maxlength="${n}">`;
+  modal(`<h4>My account</h4><img id="prev" class="av big" alt="" src="${m.avatar||blank}"><br><input type="file" id="pfp" accept="image/png,image/jpeg,image/gif"> ${btn('nopfp','Remove picture')}<br>`+
+  f('sn','Username',m.name,20)+f('sd','Display name',m.display,32)+f('ss','Status message',m.status,100)+
+  `Status<select id="sm">${['online','idle','dnd','invisible'].map(x=>`<option value="${x}" ${x===m.mode?'selected':''}>${x==='dnd'?'Do not disturb':x}</option>`).join('')}</select>About me<textarea id="sb" maxlength="500">${esc(m.bio)}</textarea>Name color <input type="color" id="sc" value="${m.color}"><br>${btn('save','Save changes')}<h4>Security</h4><input id="po" type="password" placeholder="Current password"><input id="pn" type="password" placeholder="New password">${btn('pw','Change password')} ${btn('logout','Log out')}`);
+  $('pfp').onchange=e=>{const file=e.target.files[0];if(!file)return;const i=new Image();i.onload=()=>{const k=document.createElement('canvas');k.width=k.height=128;const s=Math.min(i.width,i.height);
+    k.getContext('2d').drawImage(i,(i.width-s)/2,(i.height-s)/2,s,s,0,0,128,128);avatar=$('prev').src=k.toDataURL();URL.revokeObjectURL(i.src)};i.src=URL.createObjectURL(file)}}
+function link(id,offer){const p=peers[id]=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});p.queue=[];
+  mic.getTracks().forEach(t=>p.addTrack(t,mic));p.onicecandidate=e=>{if(e.candidate)rpc('signal',{to:id,data:{ice:e.candidate}})};
+  p.ontrack=e=>{const a=p.audio||(p.audio=$('audio').appendChild(new Audio()));a.autoplay=true;a.muted=deaf;a.srcObject=e.streams[0]};
+  if(offer)p.createOffer().then(o=>p.setLocalDescription(o)).then(()=>rpc('signal',{to:id,data:{sdp:p.localDescription}}));return p}
+io_.on('signal',async({from,data})=>{if(!mic)return;const p=peers[from]||link(from);
+  if(data.sdp){await p.setRemoteDescription(data.sdp);for(const i of p.queue.splice(0))await p.addIceCandidate(i);
+    if(data.sdp.type==='offer'){await p.setLocalDescription(await p.createAnswer());rpc('signal',{to:from,data:{sdp:p.localDescription}})}}
+  else if(p.remoteDescription)await p.addIceCandidate(data.ice);else p.queue.push(data.ice)});
+function hangup(){Object.values(peers).forEach(p=>p.close());peers={};$('audio').innerHTML='';mic?.getTracks().forEach(t=>t.stop());mic=null;vch=0}
+io_.on('voicekick',()=>{hangup();draw()});
+async function join(id){hangup();await rpc('voice',{ch:0});
+  try{mic=await navigator.mediaDevices.getUserMedia({audio:true})}catch{return alert('Microphone unavailable. Use localhost or HTTPS and allow access.')}
+  mic.getAudioTracks()[0].enabled=!muted&&!deaf;const r=await rpc('voice',{ch:id});if(!r)return hangup();vch=id;r.peers.forEach(p=>link(p,true));draw()}
+document.onclick=async e=>{const t=e.target.closest('[data-a]');if(!t)return;const a=t.dataset.a,v=t.dataset.v,n=+v,ask=q=>prompt(q)?.trim();let x;
+  const c=S.communities.find(q=>q.id===cid),close=()=>$('dlg').close(),sound=()=>{if(mic)mic.getAudioTracks()[0].enabled=!muted&&!deaf};
+  if(a==='send')send();
+  if(a==='com'){cid=n;open_('');draw()}
+  if(a==='chan'){open_('c'+n,'# '+c.channels.find(h=>h.id===n).name);draw()}
+  if(a==='dm'){close();cid=0;open_('d'+[S.me.id,n].sort((a,b)=>a-b).join('-'),'Chat with '+S.friends.find(f=>f.id===n).display);draw()}
+  if(a==='create'&&(x=ask('Community name')))rpc('create',{name:x});
+  if(a==='join'&&(x=ask('Invite code')))rpc('join',{code:x});
+  if(a==='rename'&&(x=ask('New community name')))rpc('rename',{id:cid,name:x});
+  if((a==='addtext'||a==='addvoice')&&(x=ask('Channel name')))rpc('channel',{id:cid,name:x,type:a.slice(3)});
+  if(a==='leave'&&confirm('Leave this community?'))rpc('leave',{id:cid});
+  if(a==='kick'&&confirm('Remove this member?'))rpc('kick',{id:cid,uid:n});
+  if(a==='add'&&(x=ask('Username to add')))rpc('friend',{name:x});
+  if(a==='accept')rpc('friend',{name:v});
+  if(a==='unfriend'){close();rpc('unfriend',{id:n})}
+  if(a==='del')rpc('del',{id:n});
+  if(a==='voice')join(n);
+  if(a==='hang'){hangup();await rpc('voice',{ch:0});draw()}
+  if(a==='mute'){muted=!muted;sound();draw()}
+  if(a==='deaf'){deaf=!deaf;sound();Object.values(peers).forEach(p=>{if(p.audio)p.audio.muted=deaf});draw()}
+  if(a==='close')close();
+  if(a==='settings')settings();
+  if(a==='nopfp'){avatar='';$('prev').src=blank}
+  if(a==='save'&&await rpc('profile',{name:$('sn').value,display:$('sd').value,status:$('ss').value,mode:$('sm').value,bio:$('sb').value,color:$('sc').value,avatar}))close();
+  if(a==='pw'&&await rpc('password',{old:$('po').value,next:$('pn').value}))alert('Password changed');
+  if(a==='logout'){io_.emit('logout');localStorage.removeItem('nt');location.reload()}
+  if(a==='view'){if(n===S.me.id)return settings();const u=(await rpc('view',{id:n})).user,f=S.friends.find(q=>q.id===n);
+    modal(`<div style="height:60px;background:linear-gradient(${u.color},#fff)"></div>${av(u,'big')}<h3>${esc(u.display)} <i class="dot ${u.presence}" style="display:inline-block"></i></h3><small>@${esc(u.name)}, joined ${new Date(u.created).toLocaleDateString()}</small><p>${esc(u.status)}</p><h4>About me</h4><p>${esc(u.bio)}</p>`+
+    (f?.ok?btn('dm','Send message',n)+btn('unfriend','Remove friend',n):btn('addview','Add friend',u.name)))}
+  if(a==='addview'){close();rpc('friend',{name:v})}
+};
+</script>
